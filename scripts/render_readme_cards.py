@@ -179,6 +179,24 @@ BOTTOM = 12       # bottom padding per row, matching GAP
 COL = W / 3       # each card in a row of three is exactly a third of the column
 
 
+def polices_utiles(fonts, txt):
+    """N'embarque que les polices que la carte utilise vraiment (allège le chargement, surtout sur téléphone)."""
+    garde = []
+    for k in fonts:
+        fam = FONT_FILES[k][0]
+        if fam == "Geist":
+            utilise = re.search(r"font-family=\"Geist,|font-family:\s*Geist,", txt)
+            if k == "sans-b":
+                utilise = utilise and re.search(r'font-weight="600"|font-weight:\s*600', txt)
+        elif fam == "Instrument Serif":
+            utilise = "Instrument Serif" in txt and (k != "serif-i" or "italic" in txt)
+        else:
+            utilise = fam in txt
+        if utilise:
+            garde.append(k)
+    return garde
+
+
 def svg(w, h, body, fonts, label, extra_css="", left=0, right=0, bottom=BOTTOM):
     """Card of w x h drawn at x=left inside a transparent canvas, padded so rows tile exactly."""
     if left:
@@ -186,6 +204,7 @@ def svg(w, h, body, fonts, label, extra_css="", left=0, right=0, bottom=BOTTOM):
     w, h = w + left + right, h + bottom
     if POLICE == "terminal" and "mono" not in fonts:
         fonts = list(fonts) + ["mono"]
+    fonts = polices_utiles(fonts, body + extra_css)
     css = font_face(fonts) + BASE_CSS + extra_css + ("" if FOND else FOND_CSS)
     if POLICE == "terminal":
         css += "tspan[font-style=italic]{font-style:normal}"
@@ -203,6 +222,7 @@ def svg(w, h, body, fonts, label, extra_css="", left=0, right=0, bottom=BOTTOM):
 # démarrent à l'ouverture ; on décale donc chaque carte pour qu'elle attende la fin de celle du dessus.
 CASCADE = True
 CASCADE_VITESSE = .6    # 1 = horaires ci-dessous ; .6 = tout se construit en 60 % du temps
+CASCADE_TEL = .5        # sur téléphone seulement (carte affichée étroite) : attentes multipliées par ce nombre
 CASCADE_DEPART = {      # carte : seconde où elle apparaît (puis ses propres animations démarrent)
     "led.svg": 0,
     "heatmap.svg": 3.6,
@@ -219,6 +239,11 @@ _RE_ANIM = re.compile(r"animation:\s*([^;\"}]+)")
 _RE_TIME = re.compile(r"(?<![\w.-])(-?\d*\.?\d+)(m?s)(?![\w-])")
 
 
+def _k(x):
+    """Délai qui raccourcit sur téléphone (--k vaut 1 sur ordi)."""
+    return f"calc(var(--k,1)*{x:.2f}s)"
+
+
 def _cascade(content, depart):
     """Décale toutes les animations de la carte pour qu'elle se construise à partir de `depart`."""
     delays = [float(t) * (.001 if u == "ms" else 1)
@@ -230,7 +255,7 @@ def _cascade(content, depart):
     sec = lambda t, u: float(t) * (.001 if u == "ms" else 1)
 
     def f_delay(m):
-        return "animation-delay:" + _RE_TIME.sub(lambda t: f"{sec(*t.groups()) + dlt:.2f}s", m.group(1))
+        return "animation-delay:" + _RE_TIME.sub(lambda t: _k(sec(*t.groups()) + dlt), m.group(1))
 
     def f_anim(m):
         val = m.group(1)
@@ -241,10 +266,10 @@ def _cascade(content, depart):
             ts = list(_RE_TIME.finditer(part))
             if len(ts) >= 2:
                 t = ts[1]
-                part = part[:t.start()] + f"{sec(*t.groups()) + dlt:.2f}s" + part[t.end():]
+                part = part[:t.start()] + _k(sec(*t.groups()) + dlt) + part[t.end():]
             elif len(ts) == 1:
                 t = ts[0]
-                part = part[:t.end()] + f" {dlt:.2f}s" + part[t.end():]
+                part = part[:t.end()] + " " + _k(dlt) + part[t.end():]
             parts.append(part)
         return "animation:" + ",".join(parts)
 
@@ -281,10 +306,12 @@ def write(name, content):
         content = _cascade(content, dep + .35)
         i = content.index("</style>") + len("</style>")
         j = content.rindex("</svg>")
+        largeur = float(re.search(r'width="([\d.]+)"', content).group(1))
         content = (content[:i].replace("</style>", "@keyframes cqin{from{opacity:0}to{opacity:1}}"
+                                       f"svg{{--k:1}}@media (max-width:{largeur * .7:.0f}px){{svg{{--k:{CASCADE_TEL}}}}}"
                                        ".cq{opacity:0;animation:cqin .45s ease-out both}"
                                        "@media (prefers-reduced-motion: reduce){.cq{animation:none!important;opacity:1!important}}</style>")
-                   + f'<g class="cq" style="animation-delay:{dep:.2f}s">' + content[i:j] + "</g></svg>")
+                   + f'<g class="cq" style="animation-delay:{_k(dep)}">' + content[i:j] + "</g></svg>")
     os.makedirs(OUT, exist_ok=True)
     path = os.path.join(OUT, name)
     with open(path, "w", encoding="utf-8") as f:
@@ -893,7 +920,8 @@ def decode_intro(rows, t_art):
         for k in range(DEC_IMAGES):
             scr = "".join(c if c == " " else rnd.choice(pool) for c in raw)
             col = "#d6ffe9" if k == DEC_IMAGES - 1 else ("#8ff3c6" if k % 2 == 0 else MQ_G)
-            out.append(f'<text class="dc" style="animation-delay:{t0 + k * DEC_PAS:.3f}s" xml:space="preserve" '
+            cl = "dc dk" if k in (1, 3) else "dc"      # dk = images sautées sur téléphone (plus léger)
+            out.append(f'<text class="{cl}" style="animation-delay:{t0 + k * DEC_PAS:.3f}s" xml:space="preserve" '
                        f'x="20" y="{y}" font-size="7.2" textLength="800" lengthAdjust="spacing" '
                        f'fill="{col}">{_h.escape(scr)}</text>')
     return "".join(out)
@@ -1877,6 +1905,7 @@ def led_card():
 @keyframes ldflk{0%,88%,100%{opacity:1}90%{opacity:.15}92%{opacity:1}94%{opacity:.3}96%{opacity:1}}
 .lf{animation:ldon .5s linear both,ldflk 9s linear 4s infinite}
 @media (prefers-reduced-motion: reduce){.dc{display:none}.lo,.lf{animation:none!important;opacity:1!important}}
+@media (max-width:616px){.dk{display:none}}
 """
     if os.environ.get("STATIC"):
         css += ".dc{display:none}.lo,.lf{animation:none!important;opacity:1!important}"
