@@ -77,7 +77,8 @@ MQ_LEVELS = [MQ_EMPTY, "#16a06c", "#1fcf8a", "#4fe3a4", "#8ff3c6", "#c8ffe6"]
 
 FOND = False   # cadres des cartes : True = cadres en verre sombre | False = aucun cadre, comme la vidéo
 #               (attention : sans cadre, les textes clairs se lisent mal sur le GitHub en thème clair)
-FOND_CSS = ".fond{display:none}"   # pas de règle « thème clair » : elle suit Windows, pas GitHub
+FOND_CSS = ".fond{display:none}"
+TUILES_COULEUR = True   # tuiles CODE / LIEU / MAKOO : True = gardent leur bloc rouge / vert / noir même sans cadres   # pas de règle « thème clair » : elle suit Windows, pas GitHub
 
 
 def glass_panel(w, h, rx=16):
@@ -111,8 +112,12 @@ def _glass_panel(w, h, rx=16):
 W = 880  # full card width, GitHub's README column at 100%
 
 SERIF = "'Instrument Serif', Georgia, serif"
+POLICE = "elegante"     # "terminal" = tout en Geist Mono comme la vidéo | "elegante" = titres en Instrument Serif
+SK = .72 if POLICE == "terminal" else 1   # la police terminal est plus large : on réduit les gros titres
 SANS = "Geist, system-ui, -apple-system, sans-serif"
 MONO = "'Geist Mono', ui-monospace, SFMono-Regular, Menlo, monospace"
+if POLICE == "terminal":
+    SERIF = SANS = MONO
 
 FONT_FILES = {
     "serif": ("Instrument Serif", "normal", 400, "serif-400.woff"),
@@ -179,7 +184,11 @@ def svg(w, h, body, fonts, label, extra_css="", left=0, right=0, bottom=BOTTOM):
     if left:
         body = f'<g transform="translate({left:.3f} 0)">{body}</g>'
     w, h = w + left + right, h + bottom
+    if POLICE == "terminal" and "mono" not in fonts:
+        fonts = list(fonts) + ["mono"]
     css = font_face(fonts) + BASE_CSS + extra_css + ("" if FOND else FOND_CSS)
+    if POLICE == "terminal":
+        css += "tspan[font-style=italic]{font-style:normal}"
     if os.environ.get("STATIC"):  # preview: show every animation at its end state
         css += ".r,.f,.g,.gb,.p,.bp,.live,.n,.nu,.ti,.sl,.ai,.ro{animation:none!important;opacity:1!important;transform:none!important}.sh,.rg{display:none}"
     return (
@@ -193,6 +202,7 @@ def svg(w, h, body, fonts, label, extra_css="", left=0, right=0, bottom=BOTTOM):
 # GitHub n'a pas de JavaScript : impossible de savoir où on en est dans la page. Toutes les images
 # démarrent à l'ouverture ; on décale donc chaque carte pour qu'elle attende la fin de celle du dessus.
 CASCADE = True
+CASCADE_VITESSE = .6    # 1 = horaires ci-dessous ; .6 = tout se construit en 60 % du temps
 CASCADE_DEPART = {      # carte : seconde où elle apparaît (puis ses propres animations démarrent)
     "led.svg": 0,
     "heatmap.svg": 3.6,
@@ -201,7 +211,7 @@ CASCADE_DEPART = {      # carte : seconde où elle apparaît (puis ses propres a
     "stack.svg": 9.2,
     "projets.svg": 10.9,
     "repo-IDATE.svg": 11.3, "repo-idsherlock.svg": 11.45,
-    "social-instagram.svg": 12.4, "social-github.svg": 12.55, "social-linkedin.svg": 12.7,
+    "social-instagram.svg": 12.4, "social-github.svg": 12.55, "social-linkedin.svg": 12.7, "social-discord.svg": 12.85,
     "push.svg": 13.3,
 }
 _RE_DELAY = re.compile(r"animation-delay:\s*([^;\"}]+)")
@@ -247,7 +257,7 @@ def _cascade(content, depart):
 
 def write(name, content):
     if CASCADE and name in CASCADE_DEPART and not os.environ.get("STATIC"):
-        dep = CASCADE_DEPART[name]
+        dep = CASCADE_DEPART[name] * CASCADE_VITESSE
         content = _cascade(content, dep + .35)
         i = content.index("</style>") + len("</style>")
         j = content.rindex("</svg>")
@@ -376,7 +386,7 @@ def tile(name, label, color, on, num, word, blurb, delay, pos, flag=False):
     flag_w = 108 if blurb else 150
     flag_y = 52 if blurb else (TILE_H - flag_w * 2 / 3) / 2
     big = (mq_flag((TILE_W - flag_w) / 2, flag_y, flag_w) if flag else
-           count_up(num, word, 22, 112, f'font-family="{SERIF}" font-size="44" fill="{on}"', delay + 0.45))
+           count_up(num, word, 22, 112, f'font-family="{SERIF}" font-size="{44 * SK:.0f}" fill="{on}"', delay + 0.45))
     corner = (f'<g class="ai" {d(delay + 0.5)}><text class="n" style="animation-delay:{delay + 1.3:.2f}s" '
               f'x="250" y="38" font-family="{MONO}" font-size="14" fill="{on}">&#8594;</text></g>')
     glass = f"""
@@ -418,7 +428,7 @@ def tile(name, label, color, on, num, word, blurb, delay, pos, flag=False):
     <stop offset=".5" stop-color="#fff" stop-opacity=".35"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></linearGradient>
 </defs>
 <g class="ti" {d(delay)}>
-  <g clip-path="url(#card)" class="fond">
+  <g clip-path="url(#card)"{'' if TUILES_COULEUR else ' class="fond"'}>
     <rect width="{TILE_W}" height="{TILE_H}" fill="url(#tg)"/>
     {glass}
     <rect class="sh" style="animation-delay:{delay + 1.4:.2f}s" x="0" y="-20" width="90" height="{TILE_H + 40}" fill="url(#gl)" transform="translate(-260 0)"/>
@@ -489,7 +499,7 @@ def activity(data):
         y = 104 + i * 92
         side.append(
             f'<g class="r" {d(2.6 + i * 0.15)}>'
-            f'<text x="650" y="{y}" font-family="{SERIF}" font-size="40" fill="{MQ_TXT}">{big}</text>'
+            f'<text x="650" y="{y}" font-family="{SERIF}" font-size="{40 * SK:.0f}" fill="{MQ_TXT}">{big}</text>'
             f'<text x="650" y="{y + 24}" font-family="{SANS}" font-size="13" fill="{MQ_SOFT}">{small}</text></g>'
         )
         if i < 2:
@@ -503,7 +513,7 @@ def activity(data):
     <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
 </defs>
 <text class="f" {d(1.9)} x="40" y="58" font-family="{MONO}" font-size="12" letter-spacing="1" fill="{MQ_SOFT}">MES 12 DERNIERS MOIS SUR GITHUB</text>
-<text class="r" {d(2.0)} x="38" y="114" font-family="{SERIF}" font-size="52" fill="{MQ_TXT}">{data["total_contributions"]:,} <tspan font-style="italic" fill="{MQ_G}">contribution{"s" if data["total_contributions"] > 1 else ""}</tspan></text>
+<text class="r" {d(2.0)} x="38" y="114" font-family="{SERIF}" font-size="{52 * SK:.0f}" fill="{MQ_TXT}">{data["total_contributions"]:,} <tspan font-style="italic" fill="{MQ_G}">contribution{"s" if data["total_contributions"] > 1 else ""}</tspan></text>
 {''.join(bars)}
 {''.join(side)}
 """
@@ -665,7 +675,10 @@ RESEAUX = [
     ("instagram", "INSTAGRAM", "@9koobe", "https://www.instagram.com/9koobe/"),
     ("github", "GITHUB", "CHRIISHEART", "https://github.com/CHRIISHEART"),
     ("linkedin", "LINKEDIN", "Christopher Zamy", "https://www.linkedin.com/in/christopher-zamy-a993481b2/"),
+    ("discord", "DISCORD", "", ""),   # lien / pseudo à compléter
 ]
+GIT_PUSH = False          # carte « $ git push origin main » en bas (retirée à sa demande le 2026-12-19)
+SOULIGNE = False          # pointillés rouges sous Instagram / GitHub / LinkedIn (retirés à sa demande)
 RESEAUX_STYLE = "terminal"   # "terminal" (comme la vidéo : logo + nom souligné, + git push) | "logos" (juste 2 gros logos)
 
 
@@ -705,7 +718,31 @@ def icon_github(x, y, size=48):
             '1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></g>')
 
 
-SOCIAL_ICONS = {"instagram": icon_instagram, "linkedin": icon_linkedin, "github": icon_github}
+def icon_instagram_trait(x, y, size=48):
+    """Instagram en traits fins (comme la vidéo)."""
+    k = size / 24
+    return (f'<g transform="translate({x} {y}) scale({k:.3f})" fill="none" stroke="#e1306c" stroke-width="2">'
+            '<rect x="2.5" y="2.5" width="19" height="19" rx="5.5"/><circle cx="12" cy="12" r="4.3"/>'
+            '<circle cx="17.4" cy="6.6" r=".9" fill="#e1306c" stroke="none"/></g>')
+
+
+def icon_linkedin_trait(x, y, size=48):
+    """LinkedIn en traits fins (comme la vidéo)."""
+    k = size / 24
+    return (f'<g transform="translate({x} {y}) scale({k:.3f})"><rect x="2.5" y="2.5" width="19" height="19" rx="3" fill="none" '
+            'stroke="#2f8cff" stroke-width="2"/><rect x="6.6" y="10" width="2.4" height="7.5" fill="#2f8cff"/>'
+            '<circle cx="7.8" cy="7.2" r="1.4" fill="#2f8cff"/><path d="M11.2 17.5V10h2.3v1.1c.5-.8 1.4-1.3 2.5-1.3 '
+            '1.9 0 2.8 1.2 2.8 3.3v4.4h-2.4v-4c0-1-.4-1.6-1.3-1.6s-1.5.6-1.5 1.7v3.9z" fill="#2f8cff"/></g>')
+
+
+def icon_discord(x, y, size=48):
+    return _logo("discord", x, y, size)
+
+
+SOCIAL_ICONS = {"instagram": icon_instagram, "linkedin": icon_linkedin, "github": icon_github, "discord": icon_discord}
+
+
+SOCIAL_ICONS_TRAIT = {"instagram": "icon_instagram_trait", "linkedin": "icon_linkedin_trait"}
 
 
 def social_card_terminal(i, slug, reseau, pseudo):
@@ -719,14 +756,15 @@ def social_card_terminal(i, slug, reseau, pseudo):
     t = .3 + i * .18
     sous = (f'<line x1="{x0 + ic + 12:.1f}" y1="{h / 2 + 15:.1f}" x2="{x0 + larg:.1f}" y2="{h / 2 + 15:.1f}" stroke="{MQ_R}" '
             f'stroke-width="2" stroke-dasharray="4 3" class="sous" {d(t + .5)}/>')
-    contenu = (f'{SOCIAL_ICONS[slug](round(x0, 1), round(h / 2 - ic / 2, 1), ic)}'
+    icone = globals()[SOCIAL_ICONS_TRAIT[slug]] if slug in SOCIAL_ICONS_TRAIT else SOCIAL_ICONS[slug]
+    contenu = (f'{icone(round(x0, 1), round(h / 2 - ic / 2, 1), ic)}'
                f'<text x="{x0 + ic + 12:.1f}" y="{h / 2 + 5:.1f}" font-family="{MONO}" font-size="14.5" font-weight="600" '
                f'fill="{MQ_TXT}">{escape(nom)}</text>')
     css = glitch_css(STACK_RAPPEL) + (
         "@keyframes sousin{from{stroke-dashoffset:" + f"{larg:.0f}" + ";opacity:0}to{stroke-dashoffset:0;opacity:1}}"
         ".sous{opacity:0;animation:sousin .7s ease-out both}"
         "@media (prefers-reduced-motion: reduce){.sous{animation:none!important;opacity:1!important}}")
-    body = f"{glass_panel(w - 6, h, 12)}{GLITCH_DEFS}{glitch_in(contenu, t, t + 4 + i * .05)}{sous}"
+    body = f"{glass_panel(w - 6, h, 12)}{GLITCH_DEFS}{glitch_in(contenu, t, t + 4 + i * .05)}{sous if SOULIGNE else ''}"
     write(f"social-{slug}.svg", svg(w - 6, h, body, ["mono"], f"{nom} : {pseudo}", css,
                                     left=3 * (i > 0) + 3 * (i == n - 1), right=6 - 3 * (i > 0) - 3 * (i == n - 1)))
 
@@ -1142,7 +1180,7 @@ def heatmap(data):
     h = gy + 7 * step + 44
     body = f"""
 {glass_panel(W, h)}
-<text class="r" {d(0.8)} x="42" y="62" font-family="{SERIF}" font-size="34" fill="{MQ_TXT}">Chaque jour, <tspan font-style="italic" fill="{MQ_G}">en vert</tspan></text>
+<text class="r" {d(0.8)} x="42" y="62" font-family="{SERIF}" font-size="{34 * SK:.0f}" fill="{MQ_TXT}">Chaque jour, <tspan font-style="italic" fill="{MQ_G}">en vert</tspan></text>
 <g class="f" {d(0.8)}><circle class="live" cx="{right - 196}" cy="56" r="4" fill="{MQ_R}"/>
 <text x="{right}" y="60" text-anchor="end" font-family="{MONO}" font-size="12" letter-spacing="1" fill="{MQ_SOFT}">MIS À JOUR CHAQUE JOUR</text></g>
 {''.join(cells)}
@@ -1512,7 +1550,7 @@ def heatmap_crab(data):
         h = gy + 7 * step + 44
     body = f"""
 {glass_panel(W, h)}
-<text class="r" {d(0.8)} x="42" y="62" font-family="{SERIF}" font-size="34" fill="{MQ_TXT}">Chaque jour, <tspan font-style="italic" fill="{MQ_G}">en vert</tspan></text>
+<text class="r" {d(0.8)} x="42" y="62" font-family="{SERIF}" font-size="{34 * SK:.0f}" fill="{MQ_TXT}">Chaque jour, <tspan font-style="italic" fill="{MQ_G}">en vert</tspan></text>
 <g class="f" {d(0.8)}><circle class="live" cx="{right - 196}" cy="56" r="4" fill="{MQ_R}"/>
 <text x="{right}" y="60" text-anchor="end" font-family="{MONO}" font-size="12" letter-spacing="1" fill="{MQ_SOFT}">MIS À JOUR CHAQUE JOUR</text></g>
 {''.join(cells)}
@@ -1531,7 +1569,7 @@ def heatmap_snake(data):
     right = W - 42
     body = f"""
 {glass_panel(W, h)}
-<text class="r" {d(0.8)} x="42" y="62" font-family="{SERIF}" font-size="34" fill="{MQ_TXT}">Chaque jour, <tspan font-style="italic" fill="{MQ_G}">en vert</tspan></text>
+<text class="r" {d(0.8)} x="42" y="62" font-family="{SERIF}" font-size="{34 * SK:.0f}" fill="{MQ_TXT}">Chaque jour, <tspan font-style="italic" fill="{MQ_G}">en vert</tspan></text>
 <g class="f" {d(0.8)}><circle class="live" cx="{right - 196}" cy="56" r="4" fill="{MQ_R}"/>
 <text x="{right}" y="60" text-anchor="end" font-family="{MONO}" font-size="12" letter-spacing="1" fill="{MQ_SOFT}">MIS À JOUR CHAQUE JOUR</text></g>
 <g class="f" {d(1.0)}>{snake}</g>
@@ -1833,11 +1871,13 @@ TERM_ON = True          # False = enlever ces 4 cartes du rendu
 STACK = [               # (logo, nom affiché) : logos dispo dans _logo()
     ("python", "Python"),
     ("js", "JavaScript"),
+    ("node", "Node.js"),
     ("html", "HTML"),
     ("css", "CSS"),
     ("svg", "SVG"),
     ("git", "Git"),
     ("actions", "Actions"),
+    ("docker", "Docker"),
     ("claude", "Claude"),
 ]
 LANG_COULEURS = {"Python": "#3776ab", "JavaScript": "#f0db4f", "HTML": "#e34c26", "CSS": "#2965f1",
@@ -1881,6 +1921,20 @@ def _logo(cle, x, y, t=40):
     elif cle == "actions":
         c = ('<circle cx="20" cy="20" r="17" fill="none" stroke="#2088ff" stroke-width="3.4"/>'
              '<path d="M16 13l11 7-11 7z" fill="#2088ff"/>')
+    elif cle == "node":
+        c = ('<path d="M20 2l15.6 9v18L20 38 4.4 29V11z" fill="#5fa04e"/>'
+             '<path d="M20 2l15.6 9v18L20 38z" fill="#fff" opacity=".12"/>'
+             f'<text x="20" y="26.5" text-anchor="middle" font-family="{MONO}" font-size="15" font-weight="600" fill="#fff">JS</text>')
+    elif cle == "discord":
+        c = ('<path d="M10 9.5c3-1.4 6-2.2 7.2-2.3l.8 1.6c1.3-.2 2.7-.2 4 0l.8-1.6c1.2.1 4.2.9 7.2 2.3 '
+             '3.2 4.8 5 10.2 4.6 16.4-2.7 2-5.4 3.2-8 4l-1.8-2.9c1-.4 1.9-.8 2.8-1.4l-.7-.5c-5 2.4-10.8 2.4-15.8 0l-.7.5'
+             'c.9.6 1.8 1 2.8 1.4l-1.8 2.9c-2.6-.8-5.3-2-8-4-.5-6.2 1.3-11.6 4.6-16.4z" fill="#5865f2"/>'
+             '<ellipse cx="15" cy="20" rx="2.6" ry="3" fill="#fff"/><ellipse cx="25" cy="20" rx="2.6" ry="3" fill="#fff"/>')
+    elif cle == "docker":
+        cases = [(9, 17), (14, 17), (19, 17), (24, 17), (14, 12), (19, 12), (24, 12), (19, 7)]
+        c = ("".join(f'<rect x="{x}" y="{y}" width="4.2" height="4.2" fill="#2496ed"/>' for x, y in cases)
+             + '<path d="M3 22.5h29.5c1-2.4 3.3-3.4 5.2-3.1-.4 1.7-1.6 3-3.2 3.4C32 31 25 35 16 35 8.5 35 4 30.5 3 22.5z" fill="#2496ed"/>'
+             '<circle cx="11" cy="27" r="1.2" fill="#fff"/>')
     elif cle == "claude":
         rayons = "".join(f'<rect x="18" y="3" width="4" height="15" rx="2" fill="#d97757" transform="rotate({a} 20 20)"/>'
                          for a in range(0, 360, 30))
@@ -1929,7 +1983,7 @@ STACK_RAPPEL = 8.0       # secondes entre deux petits glitchs une fois tout affi
 def stack_card():
     """Comme dans la vidéo : de vrais logos de couleur, sans tuile, le nom en petit dessous, un par un."""
     n = len(STACK)
-    t_logo, pas = 38, 96
+    t_logo, pas = 38, min(96, (W - 110) / max(len(STACK) - 1, 1))
     h = 178
     x0 = (W - (n - 1) * pas) / 2
     pas_t = .14
@@ -2086,5 +2140,5 @@ if __name__ == "__main__":
         # stats_card(data)   # retirée à sa demande le 2026-12-19
         # streak_card(data)  # retirée à sa demande le 2026-12-19
         projets_titre()
-    if RESEAUX_STYLE == "terminal":
+    if RESEAUX_STYLE == "terminal" and GIT_PUSH:
         push_card(data)
