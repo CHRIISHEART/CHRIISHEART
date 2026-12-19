@@ -255,7 +255,27 @@ def _cascade(content, depart):
     return content
 
 
+# Sans cadres, le contenu (placé en retrait pour respirer dans son cadre) paraît plus étroit.
+# On recadre donc chaque carte : (marge coupée à gauche, à droite) -> le contenu va presque jusqu'aux bords.
+ELARGIR = {
+    "led.svg": (46, 30), "heatmap.svg": (30, 4), "activity.svg": (28, 28), "stack.svg": (22, 22),
+    "projets.svg": (30, 30), "repo-IDATE.svg": (14, 18), "repo-idsherlock.svg": (18, 14),
+}
+
+
+def _elargir(content, l, r):
+    m = re.search(r'<svg [^>]*?width="([\d.]+)" height="([\d.]+)" viewBox="0 0 ([\d.]+) ([\d.]+)"', content)
+    w, h = float(m.group(1)), float(m.group(2))
+    nw = w - l - r
+    tete = m.group(0)
+    nouvelle = (tete.replace(f'height="{m.group(2)}"', f'height="{h * w / nw:.1f}"')
+                .replace(f'viewBox="0 0 {m.group(3)}', f'viewBox="{l} 0 {nw:.3f}'))
+    return content.replace(tete, nouvelle, 1)
+
+
 def write(name, content):
+    if not FOND and name in ELARGIR:
+        content = _elargir(content, *ELARGIR[name])
     if CASCADE and name in CASCADE_DEPART and not os.environ.get("STATIC"):
         dep = CASCADE_DEPART[name] * CASCADE_VITESSE
         content = _cascade(content, dep + .35)
