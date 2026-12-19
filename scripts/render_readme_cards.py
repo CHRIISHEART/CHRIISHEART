@@ -1359,10 +1359,283 @@ def repo_stars():
     return stars
 
 
+# ---------------------------------------------------------------------------
+# Carte « écran LED » : portrait en gros pixels rouges + nom en lettres de pixels.
+# La grille du portrait vient de data/led-portrait.json (scripts/make_led_grid.py).
+LED_GRID = os.path.join(ROOT, "data", "led-portrait.json")
+LED_NOM = "CHRIIS"
+LED_FONT = {  # lettres 5 x 7
+    "C": [".###.", "#...#", "#....", "#....", "#....", "#...#", ".###."],
+    "H": ["#...#", "#...#", "#...#", "#####", "#...#", "#...#", "#...#"],
+    "R": ["####.", "#...#", "#...#", "####.", "#.#..", "#..#.", "#...#"],
+    "I": ["#####", "..#..", "..#..", "..#..", "..#..", "..#..", "#####"],
+    "S": [".####", "#....", "#....", ".###.", "....#", "....#", "####."],
+}
+
+
+LED_NOM_EFFET = "clignote"  # nom : "clignote" (lettres qui s'allument une à une, R avec faux contact) | "decodage"
+LED_STYLE = "ascii"     # portrait : "ascii" (le même que l'ancien terminal, détaillé) | "pixels" (gros pixels LED)
+LED_PORTRAIT = "vert"   # couleur du portrait : "vert" (comme l'ancien portrait du terminal) | "rouge"
+LED_RAMPES = {          # luminosité 1 -> 9 : sombre, milieu, clair
+    "vert": [(10, 52, 38), (31, 207, 138), (143, 243, 198)],
+    "rouge": [(74, 15, 20), (200, 38, 50), (255, 92, 78)],
+}
+LED_DECODE = {          # couleurs des 0, 1, # pendant l'apparition : image paire, impaire, dernière
+    "vert": ("#8ff3c6", MQ_G, "#d6ffe9"),
+    "rouge": ("#ff8a7d", MQ_R, "#ffd2cc"),
+}
+
+
+def led_color(v, rampe=None):
+    """Luminosité 1..9 -> couleur LED, du sombre au clair."""
+    a, m, b = LED_RAMPES[rampe or LED_PORTRAIT]
+    t = (v - 1) / 8
+    lo, hi, u = (a, m, t * 2) if t < .5 else (m, b, t * 2 - 1)
+    return "#%02x%02x%02x" % tuple(round(lo[i] + (hi[i] - lo[i]) * u) for i in range(3))
+
+
+LED_COURONNE = [  # 7 x 7, dorée, après le nom
+    "#..#..#",
+    "#..#..#",
+    "##.#.##",
+    "#######",
+    "##r#r##",          # r = pierre rouge
+    "#######",
+    "#######",
+]
+LED_OR = "#ffc81a"
+
+
+def _cells(x0, y0, step, size, pattern):
+    """Cases allumées d'un motif (liste de chaînes '#' / '.') -> chemin SVG."""
+    return "".join(f"M{x0 + x * step:.1f} {y0 + y * step:.1f}h{size:.1f}v{size:.1f}h-{size:.1f}z"
+                   for y, line in enumerate(pattern) for x, ch in enumerate(line) if ch not in ".0")
+
+
+def _dec_text(x0, y_base, step, mask, fs, rnd, k, delay, couleurs=None):
+    """Une image de décodage : 0, 1 et # à la place des cases allumées de `mask`."""
+    import html as _h
+    pool = "0101010101##"
+    txt = "".join(rnd.choice(pool) if ch not in ".0" else " " for ch in mask)
+    pair, impair, fin = couleurs or LED_DECODE["rouge"]
+    col = fin if k == DEC_IMAGES - 1 else (pair if k % 2 == 0 else impair)
+    return (f'<text class="dc" style="animation-delay:{delay:.3f}s" xml:space="preserve" x="{x0 + step * .2:.1f}" '
+            f'y="{y_base:.1f}" font-size="{fs}" textLength="{len(mask) * step:.1f}" lengthAdjust="spacing" '
+            f'fill="{col}">{_h.escape(txt)}</text>')
+
+
+LED_CMD = ("chriis@github", " ~ $ ", "git log --oneline")
+
+
+def led_prompt(x, y, t):
+    """Ligne de terminal en bas : effet « hack » (caractères au hasard qui se
+    figent en commande), puis le texte se rebrouille un instant toutes les P s."""
+    import random
+    rnd = random.Random(3)
+    P, F, FD, G = 12.0, 8, .09, 9.0          # période, images, durée d'une image, moment du rebrouillage
+    pool = "!@#$%&*+=?<>/\\|01ABCDEFXZ"
+    raw = "".join(LED_CMD)
+    cw = 7.8                                  # largeur d'un caractère (Geist Mono 13 px)
+    tl = f'textLength="{len(raw) * cw:.1f}" lengthAdjust="spacing"'
+    final = (f'<tspan fill="{MQ_G}">{escape(LED_CMD[0])}</tspan><tspan fill="{MQ_SOFT}">{escape(LED_CMD[1])}</tspan>'
+             f'<tspan fill="{MQ_TXT}">{escape(LED_CMD[2])}</tspan>')
+    cur_x = x + len(raw) * cw + 6
+    if os.environ.get("STATIC"):
+        return (f'<g font-family="{MONO}" font-size="13"><text xml:space="preserve" x="{x}" y="{y}" {tl}>{final}</text>'
+                f'<rect x="{cur_x:.0f}" y="{y - 11}" width="8" height="14" fill="{MQ_G}"/></g>')
+    out = []
+    for j in range(F):
+        scr = "".join(c if c == " " else rnd.choice(pool) for c in raw)
+        a, b = j * FD, (j + 1) * FD
+        g1, g2 = G + (j % 3) * .08, G + (j % 3 + 1) * .08
+        col = MQ_R if j % 3 == 0 else "#8ff3c6"
+        out.append(
+            f'<text xml:space="preserve" x="{x}" y="{y}" {tl} fill="{col}" opacity="0">{escape(scr)}'
+            f'<animate attributeName="opacity" calcMode="discrete" values="0;1;0;1;0" '
+            f'keyTimes="0;{a / P:.4f};{b / P:.4f};{g1 / P:.4f};{g2 / P:.4f}" dur="{P}s" begin="{t:.2f}s" repeatCount="indefinite"/></text>')
+    end = F * FD
+    out.append(
+        f'<text xml:space="preserve" x="{x}" y="{y}" {tl} opacity="0">{final}'
+        f'<animate attributeName="opacity" calcMode="discrete" values="0;1;0;1" '
+        f'keyTimes="0;{end / P:.4f};{G / P:.4f};{(G + .32) / P:.4f}" dur="{P}s" begin="{t:.2f}s" repeatCount="indefinite"/></text>')
+    out.append(f'<rect class="live f" x="{cur_x:.0f}" y="{y - 11}" width="8" height="14" fill="{MQ_G}" '
+               f'style="animation:fade .2s ease-out {t + end:.2f}s both,pulse 1.6s ease-in-out {t + end:.2f}s infinite"/>')
+    return f'<g font-family="{MONO}" font-size="13">{"".join(out)}</g>'
+
+
+def led_card():
+    """Écran LED : le portrait et le nom apparaissent en décodage (0, 1, #),
+    puis boucle glitch + cendres, comme l'ancien portrait du terminal."""
+    import random
+    rnd = random.Random(7)
+    grid = json.load(open(LED_GRID, encoding="utf-8"))
+    n, rows = grid["n"], grid["rows"]
+    h = 330
+    cp = 5.7                       # pas d'une case du portrait
+    sp = cp - 1.1                  # taille de la case allumée
+    px, py = 28, (h - n * cp) / 2
+    pw = n * cp
+    t0 = 0.35                      # début de l'apparition du portrait
+    ligne = 0.03                   # décalage entre deux lignes
+    dec = DEC_IMAGES * DEC_PAS if APPARITION == "decodage" else 0
+    appear = lambda y: t0 + y * ligne + dec          # la vraie ligne s'allume
+
+    intro = [f'<style>@keyframes dec{{0%,100%{{opacity:0}}12%,88%{{opacity:1}}}}'
+             f'.dc{{opacity:0;animation:dec {DEC_PAS:.2f}s linear both}}</style>']
+    if dec:
+        for y, r in enumerate(rows):
+            if r.strip("0"):
+                for k in range(DEC_IMAGES):
+                    intro.append(_dec_text(px, py + y * cp + sp * .95, cp, r, 6.4, rnd, k,
+                                           t0 + y * ligne + k * DEC_PAS, LED_DECODE[LED_PORTRAIT]))
+
+    # portrait coupé en NB bandes x NX colonnes, pour le glitch et les cendres
+    P, NB, NX = 10.0, 12, 12
+    bursts = [1.4, 2.1, 8.5]
+    per = (n + NB - 1) // NB
+    cw = (n + NX - 1) // NX
+    loop = []
+    for b in range(NB):
+        cols = []
+        for c in range(NX):
+            parts = []
+            for y in range(b * per, min((b + 1) * per, n)):
+                by_lvl = {}
+                for x in range(c * cw, min((c + 1) * cw, n)):
+                    v = rows[y][x]
+                    if v != "0":
+                        by_lvl.setdefault(int(v), []).append(
+                            f"M{px + x * cp:.1f} {py + y * cp:.1f}h{sp:.1f}v{sp:.1f}h-{sp:.1f}z")
+                parts += [f'<path class="f" style="animation-delay:{appear(y):.3f}s;animation-duration:.3s" '
+                          f'd="{"".join(p)}" fill="{led_color(v)}"/>' for v, p in sorted(by_lvl.items())]
+            if not parts:
+                continue
+            s0 = 2.8 + c / NX * 1.8 + rnd.random() * .5
+            s1 = s0 + 1.1
+            r0 = 7.0 + (NX - c) / NX * .5 + rnd.random() * .3
+            r1 = r0 + 1.0
+            dx, dy = 40 + rnd.random() * 90, -10 - rnd.random() * 60
+            kt = f"0;{s0 / P:.4f};{s1 / P:.4f};{r0 / P:.4f};{min(r1 / P, .999):.4f};1"
+            cols.append(
+                f'<g>{"".join(parts)}'
+                f'<animateTransform attributeName="transform" type="translate" values="0 0;0 0;{dx:.0f} {dy:.0f};{dx:.0f} {dy:.0f};0 0;0 0" '
+                f'keyTimes="{kt}" dur="{P}s" repeatCount="indefinite"/>'
+                f'<animate attributeName="opacity" values="1;1;0;0;1;1" keyTimes="{kt}" dur="{P}s" repeatCount="indefinite"/></g>')
+        sh = [rnd.choice([-1, 1]) * rnd.randint(3, 14) for _ in range(3)]
+        vals, kts = _bursts(P, bursts, ["0 0"] + [f"{x} 0" for x in sh])
+        loop.append(f'<g>{"".join(cols)}<animateTransform attributeName="transform" type="translate" '
+                    f'values="{vals}" keyTimes="{kts}" dur="{P}s" repeatCount="indefinite"/></g>')
+    # poussière (couleurs du portrait + un peu de rouge) quand le portrait s'envole
+    for _ in range(70):
+        x, y = px + rnd.random() * pw, py + rnd.random() * pw
+        s0 = 2.8 + (x - px) / pw * 1.8 + rnd.random() * .6
+        e = s0 + 1.6 + rnd.random()
+        dx, dy = 60 + rnd.random() * 160, -20 - rnd.random() * 90
+        col = rnd.choice([led_color(9), led_color(6), led_color(3), MQ_R])
+        kt = f"0;{(s0 - .01) / P:.4f};{s0 / P:.4f};{e / P:.4f};1"
+        sz = 1.5 + rnd.random() * 2.5
+        loop.append(
+            f'<rect x="{x:.0f}" y="{y:.0f}" width="{sz:.1f}" height="{sz:.1f}" fill="{col}" opacity="0">'
+            f'<animate attributeName="opacity" values="0;0;.9;0;0" keyTimes="{kt}" dur="{P}s" repeatCount="indefinite"/>'
+            f'<animateTransform attributeName="transform" type="translate" values="0 0;0 0;0 0;{dx:.0f} {dy:.0f};{dx:.0f} {dy:.0f}" '
+            f'keyTimes="{kt}" dur="{P}s" repeatCount="indefinite"/></rect>')
+
+    # nom + couronne en cases de 7 de haut, décodés ligne par ligne eux aussi
+    cn, sn = 11, 9.6
+    nx, ny = 352, 112
+    nom = [" ".join(LED_FONT[ch][y].replace(".", " ") for ch in LED_NOM) for y in range(7)]
+    nom = [f"{line}  {LED_COURONNE[y].replace('.', ' ')}" for y, line in enumerate(nom)]
+    ncols = len(nom[0])
+    split = ncols - 7                                   # colonnes de la couronne
+    tn = 1.0                                            # début du nom
+    name_dec, name_px = [], []
+    if LED_NOM_EFFET == "clignote":
+        # chaque lettre s'allume en clignotant, l'une après l'autre ; le R a un faux contact
+        for i, ch in enumerate(LED_NOM):
+            cls = "lo lf" if ch == "R" else "lo"
+            name_px.append(f'<g class="{cls}" {d(tn + i * .14)}><path d="{_cells(nx + i * 6 * cn, ny, cn, sn, LED_FONT[ch])}" fill="{MQ_R}"/></g>')
+        cx0 = nx + split * cn
+        gold = [l.replace("r", ".") for l in LED_COURONNE]
+        jewels = [l.replace("#", ".") for l in LED_COURONNE]
+        name_px.append(f'<g class="lo" {d(tn + len(LED_NOM) * .14 + .1)}><path d="{_cells(cx0, ny, cn, sn, gold)}" fill="{LED_OR}"/>'
+                       f'<path d="{_cells(cx0, ny, cn, sn, jewels)}" fill="{MQ_R}"/></g>')
+        t_nom = tn + len(LED_NOM) * .14 + .6
+    else:
+        for y, line in enumerate(nom):
+            if dec:
+                for k in range(DEC_IMAGES):
+                    name_dec.append(_dec_text(nx, ny + y * cn + sn * .92, cn, line.replace(" ", "."),
+                                              12.5, rnd, k, tn + y * .06 + k * DEC_PAS))
+            on = f'class="f" style="animation-delay:{tn + y * .06 + dec:.3f}s;animation-duration:.3s"'
+            name_px.append(f'<path {on} d="{_cells(nx, ny + y * cn, cn, sn, [line[:split].replace(" ", ".")])}" fill="{MQ_R}"/>')
+            crown = line[split:].replace(" ", ".")
+            name_px.append(f'<path {on} d="{_cells(nx + split * cn, ny + y * cn, cn, sn, [crown.replace("r", ".")])}" fill="{LED_OR}"/>')
+            if "r" in crown:
+                name_px.append(f'<path {on} d="{_cells(nx + split * cn, ny + y * cn, cn, sn, [crown.replace("#", ".")])}" fill="{MQ_R}"/>')
+        t_nom = tn + 6 * .06 + dec
+    sh =[rnd.choice([-1, 1]) * rnd.randint(4, 12) for _ in range(3)]
+    vals, kts = _bursts(P, bursts, ["0 0"] + [f"{x} 0" for x in sh])
+    name_glitch = (f'<animateTransform attributeName="transform" type="translate" values="{vals}" keyTimes="{kts}" '
+                   f'dur="{P}s" repeatCount="indefinite"/>')
+
+    start = appear(n - 1) + 0.8                         # la boucle démarre une fois tout allumé
+    loop_svg = "".join(loop).replace('repeatCount="indefinite"', f'begin="{start:.2f}s" repeatCount="indefinite"')
+    portrait = f'<g font-family="{MONO}">{"".join(intro)}</g><g>{loop_svg}</g>'
+
+    if LED_STYLE == "ascii":
+        # le même portrait que sur le profil : caractères en vert dégradé, décodage + glitch/cendres
+        src = open(PORTRAIT, encoding="utf-8").read()
+        arows = re.findall(r'<text xml:space="preserve"[^>]*\by="([\d.]+)"[^>]*>(.*?)</text>', src, re.S)
+        ys = [float(y) for y, _ in arows]
+        top, bot = min(ys) - 10, max(ys) + 4
+        ah = h - 24
+        aw = ah * 800 / (bot - top)
+        t_art = t0
+        a_intro = ""
+        if APPARITION == "decodage":
+            a_intro = decode_intro(arows, t_art)
+            t_art += DEC_IMAGES * DEC_PAS
+        start = t_art + len(arows) * 0.02 + 0.8
+        mono = "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace"
+        portrait = (
+            f'<defs><linearGradient id="pgr" gradientUnits="userSpaceOnUse" x1="0" y1="{top:.0f}" x2="0" y2="{bot:.0f}">'
+            f'<stop offset="0" stop-color="#8ff3c6"/><stop offset=".55" stop-color="{MQ_G}"/>'
+            f'<stop offset="1" stop-color="#14a56f"/></linearGradient></defs>'
+            f'<svg x="{px - 6}" y="12" width="{aw:.1f}" height="{ah}" viewBox="20 {top:.1f} 800 {bot - top:.1f}" '
+            f'font-family="{mono}" overflow="hidden">{intro[0]}{a_intro}{fx_cendres_glitch(arows, top, bot, t_art)}</svg>')
+
+    name_glitch = name_glitch.replace('repeatCount="indefinite"', f'begin="{start:.2f}s" repeatCount="indefinite"')
+
+    t_txt = t_nom + .5
+    prompt = led_prompt(nx, h - 34, t_txt)
+    body = f"""{glass_panel(W, h)}
+<defs>
+  <filter id="ldg" x="-10%" y="-30%" width="120%" height="160%">
+    <feGaussianBlur stdDeviation="4.5" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+</defs>
+{portrait}
+<g font-family="{MONO}">{intro[0]}{''.join(name_dec)}</g>
+<g filter="url(#ldg)">{''.join(name_px)}{name_glitch}</g>
+{prompt}"""
+
+    css = """
+@keyframes ldon{0%{opacity:0}25%{opacity:1}40%{opacity:.2}55%{opacity:1}70%{opacity:.55}100%{opacity:1}}
+.lo{opacity:0;animation:ldon .5s linear both}
+@keyframes ldflk{0%,88%,100%{opacity:1}90%{opacity:.15}92%{opacity:1}94%{opacity:.3}96%{opacity:1}}
+.lf{animation:ldon .5s linear both,ldflk 9s linear 4s infinite}
+@media (prefers-reduced-motion: reduce){.dc{display:none}.lo,.lf{animation:none!important;opacity:1!important}}
+"""
+    if os.environ.get("STATIC"):
+        css += ".dc{display:none}.lo,.lf{animation:none!important;opacity:1!important}"
+    write("led.svg", svg(W, h, body, ["mono"],
+                         "Écran LED : portrait de Chriis Heart, nom CHRIIS et couronne", css))
+
+
 if __name__ == "__main__":
     data = json.load(open(DATA, encoding="utf-8"))
+    led_card()          # carte du haut depuis le 2026-12-19 (remplace portrait_panel)
     # hero()  # bandeau « Chriis Heart » retiré du profil le 2026-11-25
-    portrait_panel()
+    # portrait_panel()  # ancien terminal « ./portrait.sh », remplacé par led_card le 2026-12-19
     tile("build", "CODE", MQ_RED, "#ffffff", "2", "projets",
          "IDATE, idsherlock · drop soon", 3.1, 0)
     tile("brand", "LIEU", MQ_GREEN, "#ffffff", "972", "Martinique",
