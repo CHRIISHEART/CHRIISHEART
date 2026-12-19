@@ -75,8 +75,17 @@ MQ_EMPTY = "#1d2830"     # case vide de la grille
 MQ_LEVELS = [MQ_EMPTY, "#16a06c", "#1fcf8a", "#4fe3a4", "#8ff3c6", "#c8ffe6"]
 
 
+FOND = False   # cadres des cartes : True = cadres en verre sombre | False = aucun cadre, comme la vidéo
+#               (attention : sans cadre, les textes clairs se lisent mal sur le GitHub en thème clair)
+FOND_CSS = ".fond{display:none}"   # pas de règle « thème clair » : elle suit Windows, pas GitHub
+
+
 def glass_panel(w, h, rx=16):
     """Fond en verre sombre (comme la tuile MAKOO) + ruban rouge-vert en haut."""
+    return '<g class="fond">' + _glass_panel(w, h, rx) + '</g>'
+
+
+def _glass_panel(w, h, rx=16):
     return f"""
 <defs>
   <clipPath id="pc"><rect width="{w}" height="{h}" rx="{rx}"/></clipPath>
@@ -170,7 +179,7 @@ def svg(w, h, body, fonts, label, extra_css="", left=0, right=0, bottom=BOTTOM):
     if left:
         body = f'<g transform="translate({left:.3f} 0)">{body}</g>'
     w, h = w + left + right, h + bottom
-    css = font_face(fonts) + BASE_CSS + extra_css
+    css = font_face(fonts) + BASE_CSS + extra_css + ("" if FOND else FOND_CSS)
     if os.environ.get("STATIC"):  # preview: show every animation at its end state
         css += ".r,.f,.g,.gb,.p,.bp,.live,.n,.nu,.ti,.sl,.ai,.ro{animation:none!important;opacity:1!important;transform:none!important}.sh,.rg{display:none}"
     return (
@@ -180,7 +189,72 @@ def svg(w, h, body, fonts, label, extra_css="", left=0, right=0, bottom=BOTTOM):
     )
 
 
+# ---- profil qui se construit tout seul, du haut vers le bas (idée de la vidéo du 2026-12-19) ----
+# GitHub n'a pas de JavaScript : impossible de savoir où on en est dans la page. Toutes les images
+# démarrent à l'ouverture ; on décale donc chaque carte pour qu'elle attende la fin de celle du dessus.
+CASCADE = True
+CASCADE_DEPART = {      # carte : seconde où elle apparaît (puis ses propres animations démarrent)
+    "led.svg": 0,
+    "heatmap.svg": 3.6,
+    "activity.svg": 5.2,
+    "build.svg": 7.6, "brand.svg": 7.85, "learn.svg": 8.1,
+    "stack.svg": 9.2,
+    "projets.svg": 10.9,
+    "repo-IDATE.svg": 11.3, "repo-idsherlock.svg": 11.45,
+    "social-instagram.svg": 12.4, "social-github.svg": 12.55, "social-linkedin.svg": 12.7,
+    "push.svg": 13.3,
+}
+_RE_DELAY = re.compile(r"animation-delay:\s*([^;\"}]+)")
+_RE_ANIM = re.compile(r"animation:\s*([^;\"}]+)")
+_RE_TIME = re.compile(r"(?<![\w.-])(-?\d*\.?\d+)(m?s)(?![\w-])")
+
+
+def _cascade(content, depart):
+    """Décale toutes les animations de la carte pour qu'elle se construise à partir de `depart`."""
+    delays = [float(t) * (.001 if u == "ms" else 1)
+              for m in _RE_DELAY.finditer(content) for t, u in _RE_TIME.findall(m.group(1))]
+    base = min([x for x in delays if x >= 0] or [0])
+    dlt = depart - base
+    if abs(dlt) < .01:
+        return content
+    sec = lambda t, u: float(t) * (.001 if u == "ms" else 1)
+
+    def f_delay(m):
+        return "animation-delay:" + _RE_TIME.sub(lambda t: f"{sec(*t.groups()) + dlt:.2f}s", m.group(1))
+
+    def f_anim(m):
+        val = m.group(1)
+        if val.strip().startswith("none"):
+            return m.group(0)
+        parts = []
+        for part in val.split(","):
+            ts = list(_RE_TIME.finditer(part))
+            if len(ts) >= 2:
+                t = ts[1]
+                part = part[:t.start()] + f"{sec(*t.groups()) + dlt:.2f}s" + part[t.end():]
+            elif len(ts) == 1:
+                t = ts[0]
+                part = part[:t.end()] + f" {dlt:.2f}s" + part[t.end():]
+            parts.append(part)
+        return "animation:" + ",".join(parts)
+
+    content = _RE_DELAY.sub(f_delay, content)
+    content = _RE_ANIM.sub(f_anim, content)
+    content = re.sub(r'begin="(-?\d*\.?\d+)s"', lambda m: f'begin="{float(m.group(1)) + dlt:.2f}s"', content)
+    content = re.sub(r"<(animate(?:Transform|Motion)?|set)\b(?![^>]*\bbegin=)", lambda m: f'<{m.group(1)} begin="{dlt:.2f}s"', content)
+    return content
+
+
 def write(name, content):
+    if CASCADE and name in CASCADE_DEPART and not os.environ.get("STATIC"):
+        dep = CASCADE_DEPART[name]
+        content = _cascade(content, dep + .35)
+        i = content.index("</style>") + len("</style>")
+        j = content.rindex("</svg>")
+        content = (content[:i].replace("</style>", "@keyframes cqin{from{opacity:0}to{opacity:1}}"
+                                       ".cq{opacity:0;animation:cqin .45s ease-out both}"
+                                       "@media (prefers-reduced-motion: reduce){.cq{animation:none!important;opacity:1!important}}</style>")
+                   + f'<g class="cq" style="animation-delay:{dep:.2f}s">' + content[i:j] + "</g></svg>")
     os.makedirs(OUT, exist_ok=True)
     path = os.path.join(OUT, name)
     with open(path, "w", encoding="utf-8") as f:
@@ -344,7 +418,7 @@ def tile(name, label, color, on, num, word, blurb, delay, pos, flag=False):
     <stop offset=".5" stop-color="#fff" stop-opacity=".35"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></linearGradient>
 </defs>
 <g class="ti" {d(delay)}>
-  <g clip-path="url(#card)">
+  <g clip-path="url(#card)" class="fond">
     <rect width="{TILE_W}" height="{TILE_H}" fill="url(#tg)"/>
     {glass}
     <rect class="sh" style="animation-delay:{delay + 1.4:.2f}s" x="0" y="-20" width="90" height="{TILE_H + 40}" fill="url(#gl)" transform="translate(-260 0)"/>
@@ -511,8 +585,53 @@ REPO_CHAT = {
 }
 
 
+PROJETS_STYLE = "terminal"   # cartes IDATE / idsherlock : "terminal" (comme la vidéo) | "chat" (mini conversation)
+PROJETS_INFO = {             # nom : (badge, description, (langage, couleur), mots-clés)
+    "IDATE": ("bientôt", "Drop soon… 👀", ("en préparation", MQ_R), []),
+    "idsherlock": ("bientôt", "Drop soon… 🔎", ("en préparation", MQ_G), []),
+}
+
+
+def repo_card_terminal(i, name):
+    """Carte projet façon terminal : icône de dépôt, nom rouge, badge, description, langage."""
+    badge, desc, (lang, lcol), tags = PROJETS_INFO.get(name, ("public", "", ("Code", MQ_R), []))
+    t = .3 + i * .2
+    mono = f'font-family="{MONO}"'
+    icone = (f'<g transform="translate(24 22)" fill="none" stroke="{MQ_SOFT}" stroke-width="1.4">'
+             f'<path d="M2 1.5h9.5v12H3.2A1.7 1.7 0 0 1 1.5 11.8V3A1.5 1.5 0 0 1 3 1.5z"/>'
+             f'<path d="M1.5 11.6c0-.9.7-1.4 1.6-1.4h8.4"/><path d="M4.5 13.5v3l1.3-1 1.3 1v-3" fill="{MQ_SOFT}" stroke="none"/></g>')
+    bx = 46 + len(name) * 10.2 + 12
+    haut = (f'{icone}<text x="46" y="36" {mono} font-size="17" font-weight="600" fill="{MQ_R}">{escape(name)}</text>'
+            f'<rect x="{bx:.0f}" y="23" width="{len(badge) * 6.6 + 14:.0f}" height="18" rx="9" fill="none" stroke="{MQ_LINE}"/>'
+            f'<text x="{bx + 7:.0f}" y="36" {mono} font-size="10.5" fill="{MQ_SOFT}">{escape(badge)}</text>')
+    points = "".join(
+        f'<rect x="{REPO_W - 58 + k * 11}" y="27" width="7" height="7" rx="1" fill="{MQ_R}" opacity="{o}">'
+        f'<animate attributeName="opacity" values="{o};.15;{o}" dur="2.4s" begin="{t + 1.5 + k * .3:.2f}s" repeatCount="indefinite"/></rect>'
+        for k, o in enumerate((1, .7, .4)))
+    milieu = f'<text x="24" y="84" {mono} font-size="14" fill="{MQ_TXT}">{escape(desc)}</text>'
+    tag_svg, tx = "", 44 + len(lang) * 7.6 + 18
+    for tg in tags:
+        tag_svg += f'<text x="{tx:.0f}" y="132" {mono} font-size="11.5" fill="{MQ_SOFT}">{escape(tg)}</text>'
+        tx += len(tg) * 7 + 18
+    bas = (f'<circle cx="30" cy="128" r="5" fill="{lcol}"/>'
+           f'<text x="42" y="132" {mono} font-size="12" fill="{MQ_TXT}">{escape(lang)}</text>{tag_svg}')
+    curseur = (f'<rect x="{24 + len(desc) * 8.4 + 16:.0f}" y="72" width="8" height="15" fill="{MQ_G}" class="f" {d(t + 1.2)}>'
+               f'<animate attributeName="opacity" values="1;0;1" dur="1s" begin="{t + 1.6:.2f}s" repeatCount="indefinite" calcMode="discrete"/></rect>')
+    rappel = t + 3 + i * .05
+    body = (f"{glass_panel(REPO_W, REPO_H_T, 14)}{GLITCH_DEFS}"
+            f"{glitch_in(haut, t, rappel)}{glitch_in(milieu, t + .35, rappel + .04)}{glitch_in(bas, t + .7, rappel + .08)}"
+            f"{points}{curseur}")
+    write(f"repo-{name}.svg", svg(REPO_W, REPO_H_T, body, ["mono"], f"{name} : {desc} ({lang})",
+                                  glitch_css(STACK_RAPPEL), left=6 * i, right=6 - 6 * i))
+
+
+REPO_H_T = 156
+
+
 def repo_card(i, name, desc, lang, color, stars):
     """Carte de projet en forme de mini conversation de messagerie."""
+    if PROJETS_STYLE == "terminal":
+        return repo_card_terminal(i, name)
     delay = 4.6 + i * 0.12
     q, a = REPO_CHAT.get(name, (f"C'est quoi {name} ?", desc))
     grad = ("#ff6a5a", "#e8263d") if color == MQ_R else ("#3ddc97", "#0b9e6e")
@@ -544,8 +663,10 @@ def section_title(text, italic, theme, slug="coding", delay=4.4, color=MQ_R):
 # (nom du fichier, réseau, pseudo affiché, lien) : le lien est mis dans le README
 RESEAUX = [
     ("instagram", "INSTAGRAM", "@9koobe", "https://www.instagram.com/9koobe/"),
+    ("github", "GITHUB", "CHRIISHEART", "https://github.com/CHRIISHEART"),
     ("linkedin", "LINKEDIN", "Christopher Zamy", "https://www.linkedin.com/in/christopher-zamy-a993481b2/"),
 ]
+RESEAUX_STYLE = "terminal"   # "terminal" (comme la vidéo : logo + nom souligné, + git push) | "logos" (juste 2 gros logos)
 
 
 def icon_instagram(x, y, size=48):
@@ -573,10 +694,84 @@ def icon_linkedin(x, y, size=48):
 </g>"""
 
 
-SOCIAL_ICONS = {"instagram": icon_instagram, "linkedin": icon_linkedin}
+def icon_github(x, y, size=48):
+    """Logo GitHub (le chat dans un rond), en blanc."""
+    k = size / 16
+    return (f'<g transform="translate({x} {y}) scale({k})"><path fill="#f2f5f7" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 '
+            '5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15'
+            '-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 '
+            '0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 '
+            '2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 '
+            '1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></g>')
+
+
+SOCIAL_ICONS = {"instagram": icon_instagram, "linkedin": icon_linkedin, "github": icon_github}
+
+
+def social_card_terminal(i, slug, reseau, pseudo):
+    """Comme la vidéo : petit logo de couleur + nom en mono, souligné de pointillés rouges qui se dessinent."""
+    n = len(RESEAUX)
+    w, h = W / n, 74
+    nom = reseau.title().replace("Github", "GitHub").replace("Linkedin", "LinkedIn")
+    ic = 24
+    larg = ic + 12 + len(nom) * 8.6
+    x0 = (w - 6 - larg) / 2
+    t = .3 + i * .18
+    sous = (f'<line x1="{x0 + ic + 12:.1f}" y1="{h / 2 + 15:.1f}" x2="{x0 + larg:.1f}" y2="{h / 2 + 15:.1f}" stroke="{MQ_R}" '
+            f'stroke-width="2" stroke-dasharray="4 3" class="sous" {d(t + .5)}/>')
+    contenu = (f'{SOCIAL_ICONS[slug](round(x0, 1), round(h / 2 - ic / 2, 1), ic)}'
+               f'<text x="{x0 + ic + 12:.1f}" y="{h / 2 + 5:.1f}" font-family="{MONO}" font-size="14.5" font-weight="600" '
+               f'fill="{MQ_TXT}">{escape(nom)}</text>')
+    css = glitch_css(STACK_RAPPEL) + (
+        "@keyframes sousin{from{stroke-dashoffset:" + f"{larg:.0f}" + ";opacity:0}to{stroke-dashoffset:0;opacity:1}}"
+        ".sous{opacity:0;animation:sousin .7s ease-out both}"
+        "@media (prefers-reduced-motion: reduce){.sous{animation:none!important;opacity:1!important}}")
+    body = f"{glass_panel(w - 6, h, 12)}{GLITCH_DEFS}{glitch_in(contenu, t, t + 4 + i * .05)}{sous}"
+    write(f"social-{slug}.svg", svg(w - 6, h, body, ["mono"], f"{nom} : {pseudo}", css,
+                                    left=3 * (i > 0) + 3 * (i == n - 1), right=6 - 3 * (i > 0) - 3 * (i == n - 1)))
+
+
+def push_card(data):
+    """$ git push origin main : la commande s'écrit, la barre de carrés rouges se remplit, puis « up-to-date »."""
+    h = 120
+    N = max(data["total_contributions"], 1)
+    mono = f'font-family="{MONO}"'
+    cmd = "git push origin main"
+    t0 = .3
+    lettres = "".join(f'<tspan class="tc" {d(t0 + .4 + k * .045)}>{escape(ch)}</tspan>' for k, ch in enumerate(cmd))
+    t_bar = t0 + .4 + len(cmd) * .045 + .3
+    nb, bw, gap, bx = 44, 11, 3.2, 40
+    blocs = "".join(f'<rect class="tc" {d(t_bar + k * .035)} x="{bx + k * (bw + gap):.1f}" y="74" width="{bw}" height="{bw}" '
+                    f'rx="1.5" fill="{MQ_R}" opacity="{.55 + .45 * k / nb:.2f}"/>' for k in range(nb))
+    vide = f'<rect x="{bx}" y="74" width="{nb * (bw + gap) - gap:.1f}" height="{bw}" rx="1.5" fill="{MQ_EMPTY}" opacity=".6"/>'
+    # compteur : 0 % … 100 % en 10 étapes
+    pas = 10
+    t_fin = t_bar + nb * .035
+    compteur = ""
+    for k in range(pas + 1):
+        a = t_bar + (t_fin - t_bar) * k / pas
+        b = t_bar + (t_fin - t_bar) * (k + 1) / pas
+        pct, obj = k * 100 // pas, N * k // pas
+        txt = f"Writing objects: {pct}% ({obj}/{N})" + (", done." if k == pas else "")
+        anim = (f'<animate attributeName="opacity" values="0;1;1;0" keyTimes="0;.01;.99;1" dur="{b - a:.3f}s" begin="{a:.2f}s" fill="remove"/>'
+                if k < pas else f'<set attributeName="opacity" to="1" begin="{a:.2f}s" fill="freeze"/>')
+        compteur += f'<text x="{bx}" y="62" {mono} font-size="12" fill="{MQ_SOFT}" opacity="0">{escape(txt)}{anim}</text>'
+    fin = (f'<text class="f" {d(t_fin + .3)} x="{bx + nb * (bw + gap) + 10:.0f}" y="84" {mono} font-size="11.5" '
+           f'fill="{MQ_G}">Everything up-to-date</text>')
+    curseur = (f'<rect class="f" {d(t_fin + .6)} x="40" y="96" width="8" height="14" fill="{MQ_G}">'
+               f'<animate attributeName="opacity" values="1;0;1" dur="1s" begin="{t_fin + 1:.2f}s" repeatCount="indefinite" calcMode="discrete"/></rect>')
+    body = (f'{glass_panel(W, h)}<text class="f" {d(t0)} x="{bx}" y="38" {mono} font-size="15" font-weight="600" fill="{MQ_TXT}">'
+            f'<tspan fill="{MQ_R}">$ </tspan>{lettres}</text>{vide}{blocs}{compteur}{fin}{curseur}')
+    css = (".tc{opacity:0;animation:fade .05s linear both}"
+           "@media (prefers-reduced-motion: reduce){.tc{animation:none!important;opacity:1!important}}")
+    if os.environ.get("STATIC"):
+        css += ".tc{animation:none!important;opacity:1!important}"
+    write("push.svg", svg(W, h, body, ["mono"], f"git push origin main : Writing objects 100% ({N}/{N}), done.", css))
 
 
 def social_card(i, slug, reseau, pseudo):
+    if RESEAUX_STYLE == "terminal":
+        return social_card_terminal(i, slug, reseau, pseudo)
     """Juste le logo du réseau (le lien est mis dans le README), qui apparaît
     en sortant doucement, l'un après l'autre."""
     delay = 5.6 + i * 0.15
@@ -1631,6 +1826,241 @@ def led_card():
                          "Écran LED : portrait de Chriis Heart, nom CHRIIS et couronne", css))
 
 
+# ---------------------------------------------------------------------------
+# Section « terminal » (idée vue dans un Reel le 2026-12-19) : stack, stats, série, projets.
+# Chaque carte a un titre façon terminal : ■ nom  commande
+TERM_ON = True          # False = enlever ces 4 cartes du rendu
+STACK = [               # (logo, nom affiché) : logos dispo dans _logo()
+    ("python", "Python"),
+    ("js", "JavaScript"),
+    ("html", "HTML"),
+    ("css", "CSS"),
+    ("svg", "SVG"),
+    ("git", "Git"),
+    ("actions", "Actions"),
+    ("claude", "Claude"),
+]
+LANG_COULEURS = {"Python": "#3776ab", "JavaScript": "#f0db4f", "HTML": "#e34c26", "CSS": "#2965f1",
+                 "TypeScript": "#3178c6", "Shell": "#89e051"}
+
+
+def term_titre(x, y, nom, cmd, t, extra=""):
+    """■ nom  commande (avec petit curseur qui s'éteint)."""
+    return (f'<g class="f" {d(t)} font-family="{MONO}">'
+            f'<rect x="{x}" y="{y - 10}" width="10" height="10" rx="1.5" fill="{MQ_R}"/>'
+            f'<text x="{x + 20}" y="{y}" font-size="15" fill="{MQ_TXT}" font-weight="600">{escape(nom)}</text>'
+            f'<text x="{x + 20 + len(nom) * 9.4 + 14:.0f}" y="{y}" font-size="12" fill="{MQ_SOFT}">{escape(cmd)}'
+            f'<tspan fill="{MQ_G}">{escape(extra)}</tspan></text></g>')
+
+
+def _logo(cle, x, y, t=40):
+    """Petits logos des outils, dessinés dans une case t x t."""
+    k = t / 40
+    g = f'<g transform="translate({x:.1f} {y:.1f}) scale({k:.3f})">'
+    if cle == "python":
+        c = ('<path d="M20 2c-9 0-8.4 3.9-8.4 3.9V10h8.6v1.3H8.2S2 10.6 2 20s5.4 9 5.4 9h3.2v-4.4s-.2-5.4 5.3-5.4h8.9s5.1.1 5.1-5V5.8S30.7 2 20 2z" fill="#3776ab"/>'
+             '<circle cx="15" cy="6.4" r="1.6" fill="#fff"/>'
+             '<path d="M20 38c9 0 8.4-3.9 8.4-3.9V30h-8.6v-1.3h12S38 29.4 38 20s-5.4-9-5.4-9h-3.2v4.4s.2 5.4-5.3 5.4h-8.9s-5.1-.1-5.1 5v8.4S9.3 38 20 38z" fill="#ffd43b"/>'
+             '<circle cx="25" cy="33.6" r="1.6" fill="#fff"/>')
+    elif cle == "js":
+        c = (f'<rect width="40" height="40" rx="3" fill="#f7df1e"/><text x="37" y="35" text-anchor="end" '
+             f'font-family="{MONO}" font-size="17" font-weight="600" fill="#111">JS</text>')
+    elif cle in ("html", "css"):
+        col, n = ("#e34f26", "5") if cle == "html" else ("#1572b6", "3")
+        c = (f'<path d="M4 2h32l-3 32-13 4-13-4z" fill="{col}"/><path d="M20 5h13l-2.6 27.6L20 35.5z" fill="#fff" opacity=".18"/>'
+             f'<text x="20" y="28" text-anchor="middle" font-family="{SANS}" font-size="20" font-weight="600" fill="#fff">{n}</text>')
+    elif cle == "svg":
+        c = ('<g fill="none" stroke="#ffb13b" stroke-width="3"><circle cx="20" cy="20" r="6"/>'
+             '<path d="M20 4v10M20 26v10M4 20h10M26 20h10M8.7 8.7l7 7M24.3 24.3l7 7M31.3 8.7l-7 7M15.7 24.3l-7 7"/></g>'
+             '<g fill="#ffb13b"><circle cx="20" cy="4" r="3.4"/><circle cx="20" cy="36" r="3.4"/><circle cx="4" cy="20" r="3.4"/>'
+             '<circle cx="36" cy="20" r="3.4"/></g>')
+    elif cle == "git":
+        c = ('<rect x="7" y="7" width="26" height="26" rx="4" transform="rotate(45 20 20)" fill="#f05032"/>'
+             '<path d="M15 12l10 10M17 15v12" stroke="#fff" stroke-width="2.6" fill="none"/>'
+             '<circle cx="17" cy="14" r="3" fill="#fff"/><circle cx="17" cy="27" r="3" fill="#fff"/><circle cx="25.5" cy="22.5" r="3" fill="#fff"/>')
+    elif cle == "actions":
+        c = ('<circle cx="20" cy="20" r="17" fill="none" stroke="#2088ff" stroke-width="3.4"/>'
+             '<path d="M16 13l11 7-11 7z" fill="#2088ff"/>')
+    elif cle == "claude":
+        rayons = "".join(f'<rect x="18" y="3" width="4" height="15" rx="2" fill="#d97757" transform="rotate({a} 20 20)"/>'
+                         for a in range(0, 360, 30))
+        c = rayons
+    else:
+        c = f'<rect width="40" height="40" rx="6" fill="{MQ_R}"/>'
+    return g + c + "</g>"
+
+
+GLITCH_DEFS = ('<defs><filter id="tR"><feColorMatrix values="0 0 0 0 1  0 0 0 0 .2  0 0 0 0 .25  0 0 0 .9 0"/></filter>'
+               '<filter id="tC"><feColorMatrix values="0 0 0 0 .1  0 0 0 0 .85  0 0 0 0 1  0 0 0 .9 0"/></filter></defs>')
+
+
+def glitch_in(contenu, t, t_rappel):
+    """Apparition glitch (dédoublement rouge/bleu qui tremble) puis petit rappel régulier."""
+    st = f'style="animation-delay:{t:.2f}s,{t_rappel:.2f}s"'
+    return (f'<g class="sk" {d(t)}><g class="gr" filter="url(#tR)" {st}>{contenu}</g>'
+            f'<g class="gc" filter="url(#tC)" {st}>{contenu}</g><g class="gm" {st}>{contenu}</g></g>')
+
+
+def glitch_css(rappel):
+    R = rappel or 9999
+    css = f"""
+@keyframes skin{{0%{{opacity:0}}12%{{opacity:1}}24%{{opacity:.15}}36%{{opacity:1}}50%{{opacity:.45}}62%,100%{{opacity:1}}}}
+.sk{{opacity:0;animation:skin .55s linear both}}
+@keyframes ghr{{0%{{opacity:.9;transform:translate(-7px,1px)}}30%{{opacity:.8;transform:translate(5px,-1px)}}60%{{opacity:.6;transform:translate(-3px,0)}}100%{{opacity:0;transform:none}}}}
+@keyframes ghc{{0%{{opacity:.9;transform:translate(7px,-1px)}}30%{{opacity:.8;transform:translate(-5px,1px)}}60%{{opacity:.6;transform:translate(3px,0)}}100%{{opacity:0;transform:none}}}}
+@keyframes gmj{{0%{{transform:translate(3px,0)}}30%{{transform:translate(-2px,0)}}60%{{transform:translate(1px,0)}}100%{{transform:none}}}}
+@keyframes lr{{0%,94%,100%{{opacity:0;transform:none}}95%{{opacity:.8;transform:translate(-6px,0)}}97%{{opacity:.7;transform:translate(4px,0)}}98.5%{{opacity:0}}}}
+@keyframes lc{{0%,94%,100%{{opacity:0;transform:none}}95%{{opacity:.8;transform:translate(6px,0)}}97%{{opacity:.7;transform:translate(-4px,0)}}98.5%{{opacity:0}}}}
+@keyframes lm{{0%,94%,100%{{transform:none}}95%{{transform:translate(3px,0)}}97%{{transform:translate(-2px,0)}}}}
+.gr{{opacity:0;animation:ghr .55s linear both,lr {R}s linear infinite}}
+.gc{{opacity:0;animation:ghc .55s linear both,lc {R}s linear infinite}}
+.gm{{animation:gmj .55s linear both,lm {R}s linear infinite}}
+@media (prefers-reduced-motion: reduce){{.sk,.gm{{animation:none!important;opacity:1!important;transform:none!important}}.gr,.gc{{display:none}}}}
+"""
+    if os.environ.get("STATIC"):
+        css += ".sk,.gm{animation:none!important;opacity:1!important;transform:none!important}.gr,.gc{display:none}"
+    return css
+
+
+STACK_EFFET = "glitch"   # apparition des logos : "glitch" (comme la vidéo, dédoublement rouge/bleu) | "pop"
+STACK_RAPPEL = 8.0       # secondes entre deux petits glitchs une fois tout affiché (0 = jamais)
+
+
+def stack_card():
+    """Comme dans la vidéo : de vrais logos de couleur, sans tuile, le nom en petit dessous, un par un."""
+    n = len(STACK)
+    t_logo, pas = 38, 96
+    h = 178
+    x0 = (W - (n - 1) * pas) / 2
+    pas_t = .14
+    t_fin = .6 + n * pas_t + .6                      # tout est affiché
+    items = []
+    for i, (cle, nom) in enumerate(STACK):
+        cx, t = x0 + i * pas, .6 + i * pas_t
+        contenu = (f'{_logo(cle, cx - t_logo / 2, 72, t_logo)}'
+                   f'<text x="{cx:.1f}" y="{72 + t_logo + 24}" text-anchor="middle" font-family="{MONO}" '
+                   f'font-size="11.5" fill="{MQ_SOFT}">{escape(nom)}</text>')
+        if STACK_EFFET == "glitch":
+            items.append(glitch_in(contenu, t, t_fin + i * .03))
+        else:
+            items.append(f'<g class="p" {d(t)}>{contenu}</g>')
+    defs = GLITCH_DEFS
+    css = glitch_css(STACK_RAPPEL)
+    body = f"{glass_panel(W, h)}{defs}{term_titre(32, 40, 'stack', 'ls ~/stack | wc -l  ', .2, str(n))}{''.join(items)}"
+    write("stack.svg", svg(W, h, body, ["mono", "sans-b"], "Stack : " + ", ".join(s[1] for s in STACK), css))
+
+
+def langages():
+    try:
+        import requests
+        r = requests.get(f"https://api.github.com/repos/{GH_USER}/{GH_USER}/languages", timeout=10)
+        if r.ok and r.json():
+            return r.json()
+    except Exception as e:
+        print(f"langages indisponibles : {e}")
+    return {"Python": 1}
+
+
+def stats_card(data):
+    h = 280
+    vals = [
+        (data["total_contributions"], "contrib."),
+        (data["active_days"], "jours actifs"),
+        (data["best_day"]["count"], "record/jour"),
+        (data["longest_streak"]["length"], "série max"),
+        (data["current_streak"]["length"], "série"),
+    ]
+    top = max(v for v, _ in vals) or 1
+    base, maxh, bw, gap, x0 = 222, 130, 56, 30, 40
+    barres = []
+    for i, (v, lab) in enumerate(vals):
+        bh = max(6, v / top * maxh)
+        x, t = x0 + i * (bw + gap), .6 + i * .22
+        barres.append(
+            f'<rect class="gb" {d(t)} x="{x}" y="{base - bh:.1f}" width="{bw}" height="{bh:.1f}" rx="3" fill="url(#stR)"/>'
+            f'<text class="p" {d(t + .5)} x="{x + bw / 2}" y="{base - bh - 9:.1f}" text-anchor="middle" '
+            f'font-family="{MONO}" font-size="13" fill="{MQ_TXT}">{v}</text>'
+            f'<text class="f" {d(t)} x="{x + bw / 2}" y="{base + 20}" text-anchor="middle" '
+            f'font-family="{MONO}" font-size="10.5" fill="{MQ_SOFT}">{lab}</text>')
+    # carré de langages : 10 x 10 cases colorées selon la part de chaque langage
+    langs = langages()
+    tot = sum(langs.values())
+    parts = sorted(langs.items(), key=lambda kv: -kv[1])
+    cases, k = [], 0
+    for nom, b in parts:
+        nb = round(b / tot * 100)
+        cases += [nom] * nb
+    cases = (cases + [parts[0][0]] * 100)[:100]
+    gx, gy, c = 520, 64, 15.5
+    grille = []
+    for idx, nom in enumerate(cases):
+        y, x = divmod(idx, 10)
+        col = LANG_COULEURS.get(nom, MQ_R)
+        grille.append(f'<rect class="p" {d(1.6 + (x + y) * .035)} x="{gx + x * c:.1f}" y="{gy + y * c:.1f}" '
+                      f'width="{c - 2.5:.1f}" height="{c - 2.5:.1f}" rx="2" fill="{col}"/>')
+    legende = []
+    for i, (nom, b) in enumerate(parts[:5]):
+        y = gy + 8 + i * 22
+        legende.append(f'<g class="f" {d(2.2 + i * .1)}><rect x="{gx + 168}" y="{y - 9}" width="10" height="10" rx="2" '
+                       f'fill="{LANG_COULEURS.get(nom, MQ_R)}"/><text x="{gx + 184}" y="{y}" font-family="{MONO}" '
+                       f'font-size="11.5" fill="{MQ_TXT}">{escape(nom)} <tspan fill="{MQ_SOFT}">{b / tot * 100:.0f}%</tspan></text></g>')
+    body = f"""{glass_panel(W, h)}
+<defs><linearGradient id="stR" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ff7a5c"/><stop offset="1" stop-color="#b3162a"/></linearGradient></defs>
+{term_titre(32, 40, 'stats', 'gh api users/chriisheart', .2)}
+<text class="f" {d(1.4)} x="{gx}" y="{gy - 10}" font-family="{MONO}" font-size="11" fill="{MQ_SOFT}">langages</text>
+{''.join(barres)}{''.join(grille)}{''.join(legende)}"""
+    write("stats.svg", svg(W, h, body, ["mono"],
+                           f'Stats : {data["total_contributions"]} contributions, {data["active_days"]} jours actifs'))
+
+
+def streak_card(data):
+    """Les 26 dernières semaines en cases rouges, le jour d'aujourd'hui qui pulse, et les séries."""
+    import datetime as dt
+    h = 230
+    days = {x["date"]: x["count"] for x in data["days"]}
+    fin = dt.date.fromisoformat(data["range"]["end"])
+    debut = fin - dt.timedelta(days=fin.weekday() + 7 * 25)        # lundi, 26 semaines
+    rouges = ["#2a1418", "#6e1522", "#a8192e", MQ_R, "#ff8a6e"]
+    c, gx, gy = 17, 62, 70
+    cases, mois_vus = [], []
+    j = debut
+    while j <= fin:
+        sem, jour = (j - debut).days // 7, j.weekday()
+        n = days.get(j.isoformat(), 0)
+        lvl = 0 if n == 0 else 1 if n <= 1 else 2 if n <= 3 else 3 if n <= 6 else 4
+        x, y = gx + sem * c, gy + jour * c
+        cases.append(f'<rect class="p" {d(.5 + sem * .045 + jour * .01)} x="{x}" y="{y}" width="{c - 3}" height="{c - 3}" '
+                     f'rx="2.5" fill="{rouges[lvl]}"><title>{j.isoformat()} : {n}</title></rect>')
+        if j.day <= 7 and jour == 0:
+            mois_vus.append(f'<text class="f" {d(.4)} x="{x}" y="{gy - 10}" font-family="{MONO}" font-size="10.5" '
+                            f'fill="{MQ_SOFT}">{MOIS[j.month - 1]}</text>')
+        if j == fin:
+            t = .5 + sem * .045 + .4
+            cases.append(f'<rect class="f" {d(t)} x="{x - 3}" y="{y - 3}" width="{c + 3}" height="{c + 3}" rx="4" fill="none" '
+                         f'stroke="#fff" stroke-width="1.6"><animate attributeName="opacity" values="1;.2;1" dur="1.6s" '
+                         f'begin="{t + 1:.1f}s" repeatCount="indefinite"/></rect>')
+        j += dt.timedelta(days=1)
+    jours = "".join(f'<text class="f" {d(.4)} x="{gx - 10}" y="{gy + i * c + 11}" text-anchor="end" font-family="{MONO}" '
+                    f'font-size="10" fill="{MQ_SOFT}">{l}</text>' for i, l in [(0, "lun"), (2, "mer"), (4, "ven")])
+    cs, ls = data["current_streak"]["length"], data["longest_streak"]["length"]
+    sx = gx + 26 * c + 40
+    cote = (f'<g class="r" {d(1.9)} font-family="{MONO}"><text x="{sx}" y="{gy + 30}" font-size="38" fill="{MQ_TXT}">{cs}'
+            f'<tspan font-size="15" fill="{MQ_R}"> jour{"s" if cs > 1 else ""}</tspan></text>'
+            f'<text x="{sx}" y="{gy + 50}" font-size="11" fill="{MQ_SOFT}">série en cours</text></g>'
+            f'<g class="r" {d(2.1)} font-family="{MONO}"><text x="{sx}" y="{gy + 100}" font-size="26" fill="{MQ_TXT}">{ls}'
+            f'<tspan font-size="13" fill="{MQ_G}"> jours</tspan></text>'
+            f'<text x="{sx}" y="{gy + 118}" font-size="11" fill="{MQ_SOFT}">la plus longue</text></g>')
+    body = (f"{glass_panel(W, h)}{term_titre(32, 40, 'série', 'git log --since=6.months', .2)}"
+            f"{''.join(mois_vus)}{jours}{''.join(cases)}{cote}")
+    write("streak.svg", svg(W, h, body, ["mono"], f"Série : {cs} jours en cours, record {ls} jours"))
+
+
+def projets_titre():
+    body = (f'{glass_panel(W, 52, 12)}<g transform="translate(14 6)">{term_titre(18, 30, "projets", "gh repo list --pinned", .2)}'
+            f'<rect class="f" {d(.5)} x="18" y="42" width="{W - 64}" height="1" fill="{MQ_LINE}"/></g>')
+    write("projets.svg", svg(W, 52, body, ["mono"], "Projets : gh repo list --pinned", bottom=0))
+
+
 if __name__ == "__main__":
     data = json.load(open(DATA, encoding="utf-8"))
     led_card()          # carte du haut depuis le 2026-12-19 (remplace portrait_panel)
@@ -1651,3 +2081,10 @@ if __name__ == "__main__":
     for i, (slug, reseau, pseudo, _lien) in enumerate(RESEAUX):
         social_card(i, slug, reseau, pseudo)
     heatmap(data)
+    if TERM_ON:
+        stack_card()
+        # stats_card(data)   # retirée à sa demande le 2026-12-19
+        # streak_card(data)  # retirée à sa demande le 2026-12-19
+        projets_titre()
+    if RESEAUX_STYLE == "terminal":
+        push_card(data)
