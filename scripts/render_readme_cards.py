@@ -33,6 +33,11 @@ SNAKE = os.path.join(ROOT, "dist", "serpent.svg")
 # qui mange la grille « Chaque jour, en vert » :
 #   "bonhomme" (mon perso, dessiné ici), "crabe" (dessiné ici) ou "serpent" (snk)
 CHASSEUR = "bonhomme"
+# avion qui survole la grille « Chaque jour, en vert » : chaque colonne de jours s'éclaire à son passage
+AVION = True
+AVION_TOUR = 16        # secondes entre deux passages
+AVION_TRAVERSEE = 9    # secondes pour traverser la carte
+AVION_SENS = "diagonale"   # "diagonale" = décolle en bas à gauche, sort en haut à droite | "droit" = à plat au-dessus
 # effet sur le portrait du terminal : "aucun", "cendres", "hash", "matrix", "glitch"
 #   ou "cendres+glitch" (le mélange)
 EFFET = "cendres+glitch"
@@ -1471,6 +1476,54 @@ REPONSES = [(0.12, 2.5, "Ni an pyé koko la !"), (0.48, 2.5, "Sé vré menm !")]
 PHRASE_SIESTE = [(0.4, "Je t'avais dit ça bon !"), (3.4, "Maintenant je vais râler une douss 😴")]
 
 
+def avion_svg(gx, gy, step, ncols, cell):
+    """Petit avion (dessin original, blanc, bande rouge, dérive verte) qui traverse la carte
+    au-dessus de la grille ; son ombre glisse sur les cases et chaque colonne s'éclaire à son passage."""
+    T, run = AVION_TOUR, AVION_TRAVERSEE / AVION_TOUR
+    x0, x1, alt = -70, W + 70, 88
+    if AVION_SENS == "diagonale":
+        y0, y1 = gy + 7 * step + 34, 34                 # monte en travers de la grille
+    else:
+        y0 = y1 = alt
+    at = lambda x: (x - x0) / (x1 - x0) * run          # moment (0-1) où l'avion est au-dessus de x
+    plane = (
+        # traînée blanche derrière
+        f'<rect x="-92" y="-1.2" width="78" height="2.4" rx="1.2" fill="url(#avTrail)"/>'
+        f'<rect x="-80" y="3.4" width="66" height="1.6" rx=".8" fill="url(#avTrail)" opacity=".6"/>'
+        # aile du fond, dérive verte, fuselage blanc, bande rouge, hublots, cockpit, aile de devant, moteur
+        f'<path d="M2 1 L-6 -9 L-1 -9 L10 1Z" fill="#b9c4cc"/>'
+        f'<path d="M-17 -1 L-22 -13 L-16 -13 L-8 -1Z" fill="{MQ_G}"/>'
+        f'<path d="M-23 -4 L-18 -4 L-16 -6 L-13 -4 L-12 -4Z" fill="{MQ_G}"/>'
+        f'<path d="M-20 -3 Q-20 -5 -14 -5 L16 -5 Q24 -5 26 0 Q24 4 16 4 L-12 4 Q-19 4 -20 -3Z" fill="#f4f7f9"/>'
+        f'<path d="M-18 1 L22 1 Q21 2.4 18 2.4 L-14 2.4Z" fill="{MQ_R}"/>'
+        + "".join(f'<circle cx="{x}" cy="-1.6" r=".9" fill="#5b7b94"/>' for x in range(-10, 16, 4))
+        + f'<path d="M19 -3.6 Q23 -3.4 24.6 -1.2 L19 -1.2Z" fill="#5b7b94"/>'
+        f'<path d="M0 2 L-9 13 L-3 13 L9 2Z" fill="#dfe6eb"/>'
+        f'<rect x="-3" y="5" width="8" height="3.4" rx="1.7" fill="#9aa8b3"/>'
+    )
+    flight = lambda dy=0: (f'<animateMotion path="M{x0},{y0 + dy} L{x1},{y1 + dy}" dur="{T}s" repeatCount="indefinite" '
+                           f'rotate="auto" keyPoints="0;1;1" keyTimes="0;{run:.4f};1" calcMode="linear"/>')
+    bob = (f'<animateTransform attributeName="transform" type="translate" values="0 0;0 -3;0 0;0 2;0 0" '
+           f'dur="3.2s" repeatCount="indefinite"/>')
+    # ombre : à plat sous l'avion (au milieu de la grille), ou un peu en dessous s'il vole en diagonale
+    sh_dy, sh_y = (30, 0) if AVION_SENS == "diagonale" else (0, gy + 3.5 * step - alt)
+    shadow = (f'<g transform="translate(0 {sh_y:.1f}) scale(1 .45)" opacity="{".3" if AVION_SENS == "diagonale" else ".38"}">'
+              f'<path d="M-20 -3 Q-20 -5 -14 -5 L16 -5 Q24 -5 26 0 Q24 4 16 4 L-12 4 Q-19 4 -20 -3Z M0 -2 L-9 -22 L-3 -22 L9 -2Z M0 2 L-9 22 L-3 22 L9 2Z M-17 -2 L-24 -9 L-18 -9 L-10 -2Z M-17 2 L-24 9 L-18 9 L-10 2Z" fill="#000"/></g>')
+    # chaque colonne de jours s'éclaire quand l'avion passe au-dessus (l'ombre est 6 px derrière)
+    cols = []
+    for c in range(ncols):
+        k = at(gx + c * step + cell / 2)
+        a, b, e = max(k - .25 / T, 0), k, min(k + .9 / T, .999)
+        cols.append(f'<rect x="{gx + c * step - 1}" y="{gy - 1}" width="{cell + 2}" height="{7 * step - step + cell + 2}" rx="4" '
+                    f'fill="#eaffff" opacity="0"><animate attributeName="opacity" values="0;0;.22;0;0" '
+                    f'keyTimes="0;{a:.4f};{b:.4f};{e:.4f};1" dur="{T}s" repeatCount="indefinite"/></rect>')
+    defs = ('<defs><linearGradient id="avTrail"><stop offset="0" stop-color="#fff" stop-opacity="0"/>'
+            '<stop offset="1" stop-color="#fff" stop-opacity=".55"/></linearGradient></defs>')
+    return (defs + "".join(cols)
+            + f'<g>{flight(sh_dy)}{shadow}</g>'
+            + f'<g>{flight()}<g>{bob}{plane}</g></g>')
+
+
 def heatmap_crab(data):
     """Panneau « Chaque jour, en vert » : le bonhomme (ou le crabe) parcourt la
     grille colonne par colonne (en zigzag) et mange les cases vertes. Le bonhomme
@@ -1603,6 +1656,7 @@ def heatmap_crab(data):
 <text x="{right}" y="60" text-anchor="end" font-family="{MONO}" font-size="12" letter-spacing="1" fill="{MQ_SOFT}">MIS À JOUR CHAQUE JOUR</text></g>
 {''.join(cells)}
 <g class="f" {d(1.2)}>{labels}</g>
+{avion_svg(gx, gy, step, ncols, cell) if AVION else ""}
 {chasseur}
 {''.join(plus)}
 """
